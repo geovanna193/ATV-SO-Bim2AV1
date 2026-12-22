@@ -1,4 +1,4 @@
-(ns codigo
+(ns codigo-test
   (:require [clojure.test :refer [deftest is testing run-tests successful?]]))
 
 (def codigo-re
@@ -40,17 +40,18 @@
    ["algarismo antes"                  "1CH-2048"                      nil]
    ["letra depois"                     "CH-2048A"                      nil]
    ["algarismos fullwidth (nao ASCII)" "CH-\uFF12\uFF10\uFF14\uFF18"   nil]
-   ["string vazia"                     ""                              nil]])
-
+   ["string vazia"                     ""                              nil] 
+   ["underscore depois" "CH-2048_" nil]
+   ["underscore antes"  "_CH-2048" nil]])
 (deftest casos-de-borda
   (doseq [[nome re] variantes
           [rotulo entrada esperado] bordas]
     (testing (str nome " / " rotulo)
       (is (= esperado (some-> (re-seq re entrada) vec))))))
 
-(deftest versoes-equivalentes
-  (doseq [[_ entrada _] (concat exemplos bordas)]
-    (is (= (re-seq codigo-re entrada) (re-seq codigo-re-x entrada)))))
+((deftest versoes-equivalentes
+   (doseq [entrada (concat (map first exemplos) (map second bordas))]
+     (is (= (re-seq codigo-re entrada) (re-seq codigo-re-x entrada)))))
 
 (let [r (run-tests 'codigo-test)]
-  (System/exit (if (successful? r) 0 1)))
+  (System/exit (if (successful? r) 0 1))))
