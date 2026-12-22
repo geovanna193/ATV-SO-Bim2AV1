@@ -1,0 +1,182 @@
+Vou começar reproduzindo o seu relato e conferindo a desestruturação, antes de mexer em qualquer regex.
+
+O relato e o bug de desestruturação se confirmam. Agora comparo \w com a classe que proponho, e verifico as bordas Unicode que podem ser novas ambiguidades.
+
+Os três cenários deram o resultado esperado. Falta uma conferência cruzada no JVM (OpenJDK 21, motor de regex original) com os casos principais, já que o Babashka roda em GraalVM.
+
+Os campos [cole o arquivo completo] e [cole aqui a saída real...] chegaram sem preencher. Trabalhei a partir da versão do codigo_test.clj que eu tinha dado e do seu resumo. Nessa versão, _CH-2048, CH-2048_ e ÉCH-2048 só eram impressos, sem is. A falha que você viu vem, portanto, de um arquivo com asserts a mais. Reproduzi o comportamento por conta própria e ele bate com o seu relato.
+
+Tarefa 1: regex
+
+Causa. O _ é "pontuação conectora" (categoria Unicode Pc, Character/getType = 23). Ele não pertence a \p{L} nem a \p{N}, então as guardas não o enxergam. Não é bug da regex: é uma lacuna de requisito, que eu tinha listado como ambiguidade na rodada anterior.
+
+Menor alteração: incluir _ nas duas classes de guarda, nas duas versões.
+
+clojure
+#"(?<![\p{L}\p{N}_])CH-[0-9]{4}(?![\p{L}\p{N}_])"
+clojure
+#"(?x)
+  (?<! [\p{L}\p{N}_] )  # nada de letra/numero/underscore imediatamente antes
+  CH-                   # prefixo literal, maiusculo
+  [0-9]{4}              # exatamente 4 algarismos ASCII
+  (?! [\p{L}\p{N}_] )   # nada de letra/numero/underscore imediatamente depois
+"
+
+Equivalência. As duas continuam equivalentes, confirmado de duas formas:
+
+Nas 36 entradas manuais e em 30.940 entradas geradas por todas as concatenações de 1 a 4 tokens, as duas versões deram resultados idênticos. Dessas, 2.924 contêm ao menos um código.
+Por construção, as versões diferem só em espaços e comentários.
+
+\w mudaria o comportamento? Sim, nas duas formas, e por isso não o usei. O resultado (código encontrado = 1, rejeitado = 0):
+
+Entrada	Classe mínima ([\p{L}\p{N}_])	\w padrão (ASCII)	(?U)\w
+_CH-2048, CH-2048_	0	0	0
+ÉCH-2048, CH-2048É	0	1	0
+CH-2048²	0	1	1
+acento combinante depois	1	1	0
+＿CH-2048 (U+FF3F), ‿CH-2048 (U+203F)	1	1	0
+\w padrão: no Java ele é ASCII ([a-zA-Z_0-9]), então voltaria a aceitar ÉCH-2048. Confirmei isso no JVM e no Babashka.
+(?U)\w: rejeita É e _, mas não é equivalente à classe explícita. Rejeita marcas combinantes e outras pontuações conectoras, e aceita ².
+Tarefa 2: revisão do teste
+
+A desestruturação está errada para exemplos. Os dois elementos de exemplos são [entrada esperado], mas [_ entrada _] assume três. Em exemplos, o primeiro _ recebe a entrada real, entrada recebe o esperado (a string "(\"CH-2048\")" ou "nil") e o último _ recebe nil. Reproduzi isso:
+
+exemplos: entrada vira "(\"CH-2048\")"
+exemplos: entrada vira "nil"
+bordas:   entrada vira "CH-204"        <- correto
+
+Em bordas, que tem 3 elementos, a desestruturação está certa. Esse erro é meu, do arquivo que lhe entreguei. O efeito: o teste de equivalência rodava as regexes sobre as strings esperadas dos exemplos, e não sobre as entradas.
+
+Correção. Padronizei os quatro conjuntos no formato [rotulo entrada esperado], com esperado sempre vetor ou nil. Assim [_ entrada _] pega o elemento do meio em todos. O patch mínimo, sem reestruturar, seria (concat (map first exemplos) (map second bordas)).
+
+Outros problemas que encontrei:
+
+Comparação por string: exemplos comparava por pr-str, enquanto bordas comparava vetores. Agora é tudo vetor ou nil.
+Casos sem assert: ÉCH-2048 e os de underscore não eram asserts. Agora são.
+System/exit incondicional: ele encerrava o REPL se você carregasse o arquivo nele. Agora só sai com código 1 em caso de falha.
+Equivalência pouco coberta: ela só era checada em 17 entradas. Acrescentei a checagem combinatória de 30.940 entradas.
+Arquivo de teste atualizado (codigo_test_v2.clj)
+clojure
+(ns codigo-test
+  (:require [clojure.test :refer [deftest is testing run-tests successful?]]))
+
+(def codigo-re
+  #"(?<![\p{L}\p{N}_])CH-[0-9]{4}(?![\p{L}\p{N}_])")
+
+(def codigo-re-x
+  #"(?x)
+    (?<! [\p{L}\p{N}_] )  # nada de letra/numero/underscore imediatamente antes
+    CH-                   # prefixo literal, maiusculo
+    [0-9]{4}              # exatamente 4 algarismos ASCII
+    (?! [\p{L}\p{N}_] )   # nada de letra/numero/underscore imediatamente depois
+  ")
+
+(def variantes {"uma linha" codigo-re "verbose (?x)" codigo-re-x})
+
+;; TODOS os conjuntos: [rotulo entrada esperado]; esperado = vetor ou nil
+(def exemplos
+  [["enunciado: CH-2048"                "CH-2048"                ["CH-2048"]]
+   ["enunciado: (CH-0007)"              "(CH-0007)"              ["CH-0007"]]
+   ["enunciado: Chamado CH-0001 aberto" "Chamado CH-0001 aberto" ["CH-0001"]]
+   ["enunciado: XCH-2048"               "XCH-2048"               nil]
+   ["enunciado: CH-20480"               "CH-20480"               nil]
+   ["enunciado: CH-20A8"                "CH-20A8"                nil]])
+
+(def bordas
+  [["inicio e fim da string"           "CH-0000"                     ["CH-0000"]]
+   ["colchetes e virgula"              "[CH-2048],CH-0001"           ["CH-2048" "CH-0001"]]
+   ["quebra de linha e tab"            "CH-2048\nCH-0001\tCH-0002"   ["CH-2048" "CH-0001" "CH-0002"]]
+   ["ponto final colado"               "Veja CH-2048."               ["CH-2048"]]
+   ["3 algarismos"                     "CH-204"                      nil]
+   ["5 algarismos"                     "CH-20480"                    nil]
+   ["sem hifen"                        "CH2048"                      nil]
+   ["algarismo antes"                  "1CH-2048"                    nil]
+   ["letra depois"                     "CH-2048A"                    nil]
+   ["algarismos fullwidth (nao ASCII)" "CH-\uFF12\uFF10\uFF14\uFF18" nil]
+   ["string vazia"                     ""                            nil]])
+
+(def underscore
+  [["_ depois"                          "CH-2048_"        nil]
+   ["_ antes"                           "_CH-2048"        nil]
+   ["__ dos dois lados"                 "__CH-2048__"     nil]
+   ["_ depois, seguido de letra"        "CH-2048_X"       nil]
+   ["_ entre dois codigos"              "CH-2048_CH-0001" nil]
+   ["_ separado por espaco (permitido)" "CH-2048 _"       ["CH-2048"]]
+   ["_ separado por espaco antes"       "_ CH-2048"       ["CH-2048"]]
+   ["permitidos: espaco"                " CH-2048 "       ["CH-2048"]]
+   ["permitidos: hifen"                 "-CH-2048-"       ["CH-2048"]]
+   ["permitidos: ponto"                 ".CH-2048."       ["CH-2048"]]
+   ["permitidos: virgula"               ",CH-2048,"       ["CH-2048"]]
+   ["permitidos: parenteses"            "(CH-2048)"       ["CH-2048"]]
+   ["permitidos: colchetes"             "[CH-2048]"       ["CH-2048"]]])
+
+(def regressao
+  [["regressao: (CH-0007)"              "(CH-0007)"             ["CH-0007"]]
+   ["regressao: CH-2048,CH-0001"        "CH-2048,CH-0001"       ["CH-2048" "CH-0001"]]
+   ["regressao: ÉCH-2048"               "\u00C9CH-2048"         nil]
+   ["regressao: CH-2048É"               "CH-2048\u00C9"         nil]
+   ["regressao: Chamado CH-0001 aberto" "Chamado CH-0001 aberto" ["CH-0001"]]
+   ["regressao: CH-2048-CH-0001"        "CH-2048-CH-0001"       ["CH-2048" "CH-0001"]]])
+
+(defn encontrados [re s] (some-> (re-seq re s) vec))
+
+(defn confere [conjunto]
+  (doseq [[nome re] variantes
+          [rotulo entrada esperado] conjunto]
+    (testing (str nome " / " rotulo " / " (pr-str entrada))
+      (is (= esperado (encontrados re entrada))))))
+
+(deftest exemplos-do-enunciado (confere exemplos))
+(deftest casos-de-borda (confere bordas))
+(deftest underscore-invalida (confere underscore))
+(deftest regressao-do-comportamento-anterior (confere regressao))
+
+(def todos (concat exemplos bordas underscore regressao))
+
+(deftest versoes-equivalentes
+  (doseq [[_ entrada _] todos]
+    (is (= (re-seq codigo-re entrada) (re-seq codigo-re-x entrada))
+        (pr-str entrada))))
+
+(def tokens ["CH-" "CH-2048" "CH-204" "20" "0" "A" "_" "\u00C9" " " "-" "(" "." "\u0301"])
+(defn sequencias [n]
+  (reduce (fn [acc _] (for [p acc t tokens] (str p t))) [""] (range n)))
+
+(deftest versoes-equivalentes-combinatorio
+  (let [entradas (mapcat sequencias (range 1 5))
+        com-match (atom 0)]
+    (doseq [s entradas]
+      (let [a (re-seq codigo-re s) b (re-seq codigo-re-x s)]
+        (when a (swap! com-match inc))
+        (when-not (= a b) (is (= a b) (pr-str s)))))
+    (is (pos? @com-match))
+    (is (= 30940 (count entradas)))))
+
+(let [r (run-tests 'codigo-test)]
+  (when-not (successful? r) (System/exit 1)))
+O que executei de fato
+
+Tudo foi executado com ./bb codigo_test_v2.clj (Babashka 1.12.200), em quatro situações:
+
+Regex nova: 6 testes, 110 asserções, 0 falhas e código de saída 0.
+Regex antiga no mesmo arquivo: 10 falhas, todas em underscore-invalida (5 casos × 2 variantes). Os testes de regressão e os demais passaram. Isso mostra que os testes novos detectam o problema e que a correção não quebrou o comportamento anterior.
+Mutação, apagando a guarda final da versão (?x): 3.280 falhas, incluindo 7 no teste de equivalência com entradas manuais. O teste de equivalência corrigido realmente detecta divergência.
+Conferência no JVM: 13 entradas no OpenJDK 21 (java.util.regex original), com os mesmos resultados do Babashka.
+
+Não executei:
+
+O Clojure da JVM (clojure -M ...). Espero resultado idêntico, mas não verifiquei.
+Qualquer entrada fora das citadas.
+Novas ambiguidades (não decididas)
+
+Todas foram executadas com a regex nova:
+
+Caso	Resultado atual	Observação
+E + acento combinante antes, E\u0301CH-2048 (NFD)	Aceito	O caractere imediatamente antes de C é a marca combinante, que não é \p{L}. ÉCH-2048 em NFC é rejeitado. Adicionar \p{M} às guardas rejeita o caso NFD.
+Acento combinante depois do código, CH-2048\u0301	Aceito	Mesma causa e mesma solução.
+Letra ou algarismo fora do plano básico (BMP) antes do código, como 𝐀 (U+1D400) ou 𝟎 (U+1D7CE)	Aceito, o que parece ser uma limitação do lookbehind do Java	Depois do código são rejeitados corretamente. Testei a guarda \uDC00-\uDFFF no lookbehind: ela rejeita esses casos, mas também rejeita emoji antes do código. Não apliquei essa guarda.
+Outras pontuações conectoras (＿ U+FF3F, ‿ U+203F)	Aceitas	Só o _ ASCII bloqueia.
+\p{N} inclui ², ½ e Ⅷ	CH-2048² rejeitado	Cabe decidir se "algarismo" vizinho inclui números não decimais.
+CH-2048-A e CH-2048.5	Aceitos como CH-2048	Seguem o requisito (hífen e ponto são permitidos), mas podem surpreender, por exemplo em decimais.
+
+Para atender literalmente ao requisito de hoje, a regex acima basta. As linhas da tabela são decisões a tomar caso esses dados existam no seu texto de entrada.

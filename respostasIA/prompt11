@@ -1,0 +1,56 @@
+Vou verificar primeiro se há Clojure ou Java no ambiente para testar de verdade.
+
+Testei a regex no motor de regex do Java 21 (java.util.regex), o mesmo que o Clojure usa para #"...". O Clojure em si não está instalado aqui, mas o padrão é idêntico.
+
+Solução
+clojure
+(def codigo-re
+  #"(?<![\p{L}\p{N}])CH-[0-9]{4}(?![\p{L}\p{N}])")
+
+(re-seq codigo-re "Pedidos: (CH-0007), CH-2048 e XCH-2048")
+;; => ("CH-0007" "CH-2048")
+
+Como o padrão não tem grupos de captura, re-seq devolve as strings encontradas, sem vetores.
+
+Explicação de cada parte
+Parte	Função
+(?<![\p{L}\p{N}])	Lookbehind negativo: falha se o caractere imediatamente antes for uma letra ou um número. Não consome caractere, então (CH-0007) passa porque ( não é letra nem número. Isso barra XCH-2048.
+CH-	Prefixo literal, em maiúsculas. O - fora de colchetes não é especial.
+[0-9]{4}	Exatamente quatro algarismos ASCII. Usei [0-9] em vez de \d porque é explícito e continua ASCII mesmo com o flag (?U).
+(?![\p{L}\p{N}])	Lookahead negativo: falha se logo depois vier letra ou número. Isso barra CH-20480 e CH-20A8.
+
+Usei lookarounds em vez de \b por dois motivos:
+
+Underscore: \b trata _ como caractere de palavra, então CH-2048_ seria rejeitado sem que o enunciado peça isso.
+Clareza: os lookarounds dizem exatamente o que é proibido ao redor do código.
+Versão legível (equivalente a re.VERBOSE)
+
+re.VERBOSE é do Python. Em Clojure/Java o equivalente é o flag embutido (?x), que ignora espaços e permite comentários com #:
+
+clojure
+(def codigo-re-verbose
+  #"(?x)
+    (?<! [\p{L}\p{N}] )   # nada de letra/número imediatamente antes
+    CH-                   # prefixo literal, maiúsculo
+    [0-9]{4}              # exatamente 4 algarismos ASCII
+    (?! [\p{L}\p{N}] )    # nada de letra/número imediatamente depois
+  ")
+
+Com (?x), espaços e # deixam de ser literais. Para casar um espaço, use \s ou \ . Em literais #"..." do Clojure não se duplica a barra invertida.
+
+Resultados dos testes
+
+As duas versões passaram em todos os casos abaixo e deram o mesmo resultado nos exemplos do enunciado. Os testes cobrem os 2 positivos e os 3 negativos que você deu, mais estes casos de borda:
+
+CH-204 e CH-20480: rejeitados, pois há menos ou mais de 4 algarismos.
+ch-2048: rejeitado, porque o padrão diferencia maiúsculas de minúsculas.
+CH-２０４８ (algarismos de largura total): rejeitado, pois não são ASCII.
+ÉCH-2048 e CH-2048É: rejeitados, porque os guardas são sensíveis a Unicode.
+CH-2048,CH-0001, CH-2048\nCH-0001 e CH-2048-CH-0001: dois códigos encontrados em cada um.
+[CH-2048], CH-2048. e código CH-2048 ok: um código encontrado em cada um.
+CH--2048 e string vazia: nenhuma correspondência.
+Decisões que o enunciado deixa em aberto
+Letras acentuadas e outros números ao redor: pedi que \p{L} e \p{N} bloqueiem o código. Se "letras" significar só A–Z ASCII, troque os guardas por [A-Za-z0-9].
+Underscore: CH-2048_ e _CH-2048 são aceitos, porque _ não é letra nem algarismo. Para rejeitá-los, acrescente _ à classe dos dois guardas.
+Hífen: CH-2048-CH-0001 rende dois códigos, e o hífen colado não bloqueia nada. Se isso for indesejado, inclua - nos guardas.
+Validar uma string inteira: para saber se uma string é exatamente um código, os lookarounds são desnecessários. Use (re-matches #"CH-[0-9]{4}" s).
